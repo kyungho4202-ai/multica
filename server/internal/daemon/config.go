@@ -30,7 +30,7 @@ type Config struct {
 	RuntimeName        string
 	CLIVersion         string                // multica CLI version (e.g. "0.1.13")
 	Profile            string                // profile name (empty = default)
-	Agents             map[string]AgentEntry // "claude" -> entry, "codex" -> entry, "opencode" -> entry, "openclaw" -> entry
+	Agents             map[string]AgentEntry // "claude" -> entry, "codex" -> entry, "opencode" -> entry, "openclaw" -> entry, "gemini" -> entry
 	WorkspacesRoot     string                // base path for execution envs (default: ~/multica_workspaces)
 	KeepEnvAfterTask   bool                  // preserve env after task for debugging
 	HealthPort         int                   // local HTTP port for health checks (default: 19514)
@@ -99,8 +99,18 @@ func LoadConfig(overrides Overrides) (Config, error) {
 			Model: strings.TrimSpace(os.Getenv("MULTICA_OPENCLAW_MODEL")),
 		}
 	}
+	// Gemini uses the google.golang.org/genai Go SDK rather than a CLI
+	// subprocess, so it is detected by the presence of an API key env var
+	// instead of exec.LookPath. The Path field is left empty and ignored by
+	// the gemini backend.
+	if os.Getenv("GEMINI_API_KEY") != "" || os.Getenv("GOOGLE_API_KEY") != "" {
+		agents["gemini"] = AgentEntry{
+			Path:  "",
+			Model: strings.TrimSpace(os.Getenv("MULTICA_GEMINI_MODEL")),
+		}
+	}
 	if len(agents) == 0 {
-		return Config{}, fmt.Errorf("no agent CLI found: install claude, codex, opencode, or openclaw and ensure it is on PATH")
+		return Config{}, fmt.Errorf("no agent available: install claude, codex, opencode, or openclaw on PATH, or set GEMINI_API_KEY / GOOGLE_API_KEY for the gemini backend")
 	}
 
 	// Host info

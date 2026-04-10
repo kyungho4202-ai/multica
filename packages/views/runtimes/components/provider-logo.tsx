@@ -28,6 +28,15 @@ function OpenCodeLogo({ className }: { className: string }) {
   );
 }
 
+// Gemini (Google) — official 4-point sparkle mark
+function GeminiLogo({ className }: { className: string }) {
+  return (
+    <svg viewBox="0 0 16 16" fill="#4285F4" className={className}>
+      <path d="M8 0 L9.5 6.5 L16 8 L9.5 9.5 L8 16 L6.5 9.5 L0 8 L6.5 6.5 Z" />
+    </svg>
+  );
+}
+
 // OpenClaw — official pixel lobster mascot from openclaw/openclaw
 function OpenClawLogo({ className }: { className: string }) {
   return (
@@ -105,6 +114,8 @@ export function ProviderLogo({
       return <OpenCodeLogo className={className} />;
     case "openclaw":
       return <OpenClawLogo className={className} />;
+    case "gemini":
+      return <GeminiLogo className={className} />;
     default:
       return <Monitor className={className} />;
   }

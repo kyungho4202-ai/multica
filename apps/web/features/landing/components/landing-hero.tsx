@@ -7,6 +7,7 @@ import { useLocale } from "../i18n";
 import {
   ClaudeCodeLogo,
   CodexLogo,
+  GeminiLogo,
   OpenClawLogo,
   OpenCodeLogo,
   GitHubMark,
@@ -74,6 +75,10 @@ export function LandingHero() {
               <div className="flex items-center gap-2.5 text-white/80">
                 <OpenCodeLogo className="size-5" />
                 <span className="text-[15px] font-medium">OpenCode</span>
+              </div>
+              <div className="flex items-center gap-2.5 text-white/80">
+                <GeminiLogo className="size-5" />
+                <span className="text-[15px] font-medium">Gemini</span>
               </div>
             </div>
           </div>
