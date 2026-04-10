@@ -23,18 +23,32 @@ type RepoData struct {
 // Task represents a claimed task from the server.
 // Agent data (name, skills) is populated by the claim endpoint.
 type Task struct {
-	ID             string     `json:"id"`
-	AgentID        string     `json:"agent_id"`
-	RuntimeID      string     `json:"runtime_id"`
-	IssueID        string     `json:"issue_id"`
-	WorkspaceID    string     `json:"workspace_id"`
-	Agent          *AgentData `json:"agent,omitempty"`
-	Repos          []RepoData `json:"repos,omitempty"`
-	PriorSessionID   string     `json:"prior_session_id,omitempty"`    // Claude session ID from a previous task on this issue
-	PriorWorkDir     string     `json:"prior_work_dir,omitempty"`     // work_dir from a previous task on this issue
-	TriggerCommentID string     `json:"trigger_comment_id,omitempty"` // comment that triggered this task
-	ChatSessionID    string     `json:"chat_session_id,omitempty"`    // non-empty for chat tasks
-	ChatMessage      string     `json:"chat_message,omitempty"`       // user message content for chat tasks
+	ID             string               `json:"id"`
+	AgentID        string               `json:"agent_id"`
+	RuntimeID      string               `json:"runtime_id"`
+	IssueID        string               `json:"issue_id"`
+	WorkspaceID    string               `json:"workspace_id"`
+	Agent          *AgentData           `json:"agent,omitempty"`
+	Repos          []RepoData           `json:"repos,omitempty"`
+	Attachments    []TaskAttachmentData `json:"attachments,omitempty"` // files attached to the issue; populated by claim endpoint
+	PriorSessionID   string             `json:"prior_session_id,omitempty"`    // Claude session ID from a previous task on this issue
+	PriorWorkDir     string             `json:"prior_work_dir,omitempty"`     // work_dir from a previous task on this issue
+	TriggerCommentID string             `json:"trigger_comment_id,omitempty"` // comment that triggered this task
+	ChatSessionID    string             `json:"chat_session_id,omitempty"`    // non-empty for chat tasks
+	ChatMessage      string             `json:"chat_message,omitempty"`       // user message content for chat tasks
+}
+
+// TaskAttachmentData describes a single issue attachment in the claim
+// response. The daemon downloads each attachment's DownloadURL to the
+// task workdir before invoking the agent backend. Only the gemini backend
+// currently consumes these; CLI backends receive attachments via the
+// `multica attachment download` CLI command running inside the task itself.
+type TaskAttachmentData struct {
+	ID          string `json:"id"`
+	Filename    string `json:"filename"`
+	DownloadURL string `json:"download_url"`    // presigned S3 URL; fetched without auth
+	ContentType string `json:"content_type"`    // e.g. "image/png"; may be empty
+	SizeBytes   int64  `json:"size_bytes"`
 }
 
 // AgentData holds agent details returned by the claim endpoint.

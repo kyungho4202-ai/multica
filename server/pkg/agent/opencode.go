@@ -18,6 +18,10 @@ type opencodeBackend struct {
 }
 
 func (b *opencodeBackend) Execute(ctx context.Context, prompt string, opts ExecOptions) (*Session, error) {
+	if len(opts.Attachments) > 0 {
+		b.cfg.Logger.Warn("opencode backend ignores ExecOptions.Attachments (use `multica attachment download` inside the task)", "count", len(opts.Attachments))
+	}
+
 	execPath := b.cfg.ExecutablePath
 	if execPath == "" {
 		execPath = "opencode"

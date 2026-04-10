@@ -85,9 +85,10 @@ type AgentTaskResponse struct {
 	CompletedAt    *string        `json:"completed_at"`
 	Result         any            `json:"result"`
 	Error          *string        `json:"error"`
-	Agent          *TaskAgentData `json:"agent,omitempty"`
-	Repos          []RepoData     `json:"repos,omitempty"`
-	CreatedAt      string         `json:"created_at"`
+	Agent          *TaskAgentData       `json:"agent,omitempty"`
+	Repos          []RepoData           `json:"repos,omitempty"`
+	Attachments    []TaskAttachmentData `json:"attachments,omitempty"` // issue-level attachments for multimodal-capable backends (gemini)
+	CreatedAt      string               `json:"created_at"`
 	PriorSessionID   string         `json:"prior_session_id,omitempty"`    // session ID from a previous task on same issue
 	PriorWorkDir     string         `json:"prior_work_dir,omitempty"`     // work_dir from a previous task on same issue
 	TriggerCommentID *string        `json:"trigger_comment_id,omitempty"` // comment that triggered this task
@@ -102,6 +103,24 @@ type TaskAgentData struct {
 	Name         string                   `json:"name"`
 	Instructions string                   `json:"instructions"`
 	Skills       []service.AgentSkillData `json:"skills,omitempty"`
+}
+
+// TaskAttachmentData is the per-attachment payload delivered to the daemon
+// in claim responses. The daemon downloads each attachment's DownloadURL
+// into the task workdir before invoking a multimodal-capable backend
+// (currently only gemini); CLI backends ignore this field and fetch
+// attachments themselves via `multica attachment download`.
+//
+// Kept separate from AttachmentResponse (used by user-facing endpoints) so
+// that CFSigner presigned URLs are included unconditionally — the daemon
+// always needs a fetchable URL, whereas the user UI sometimes displays the
+// raw URL.
+type TaskAttachmentData struct {
+	ID          string `json:"id"`
+	Filename    string `json:"filename"`
+	DownloadURL string `json:"download_url"`
+	ContentType string `json:"content_type"`
+	SizeBytes   int64  `json:"size_bytes"`
 }
 
 func taskToResponse(t db.AgentTaskQueue) AgentTaskResponse {

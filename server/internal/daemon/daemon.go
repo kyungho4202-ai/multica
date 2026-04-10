@@ -924,6 +924,26 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, taskLo
 	// the same (agent, issue) pair. The work_dir path is stored in DB on
 	// task completion and passed back via PriorWorkDir on the next claim.
 
+	// Resolve multimodal attachments for backends that consume them via
+	// ExecOptions.Attachments. Today only the gemini backend uses this
+	// channel; the CLI backends (claude/codex/opencode/openclaw) read
+	// attachments themselves via `multica attachment download` inside the
+	// task, so we skip the pre-download for them to keep their behavior
+	// unchanged. If provider-specific multimodal support is added later,
+	// extend this condition rather than unconditionally pre-downloading.
+	var execAttachments []agent.AttachmentRef
+	if provider == "gemini" && len(task.Attachments) > 0 {
+		downloader := newAttachmentDownloader(taskLog)
+		resolved, err := downloader.ResolveAttachments(ctx, env.WorkDir, task.Attachments)
+		if err != nil {
+			// Fail the task early — a gemini task that depends on an image
+			// would produce misleading output if the image were silently
+			// skipped. The caller converts this error into a task failure.
+			return TaskResult{}, fmt.Errorf("resolve attachments: %w", err)
+		}
+		execAttachments = resolved
+	}
+
 	prompt := BuildPrompt(task)
 
 	// Pass the daemon's auth credentials and context so the spawned agent CLI
@@ -977,6 +997,7 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, taskLo
 		Model:           entry.Model,
 		Timeout:         d.cfg.AgentTimeout,
 		ResumeSessionID: task.PriorSessionID,
+		Attachments:     execAttachments,
 	})
 	if err != nil {
 		return TaskResult{}, err

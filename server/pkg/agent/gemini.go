@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -22,22 +23,25 @@ const defaultGeminiModel = "gemini-2.0-flash"
 // opencode, openclaw), it does NOT spawn an external subprocess — the Gemini
 // API is called directly from Go.
 //
-// Scope (v1 — text-only):
+// Scope (v2 — text + multimodal input):
 //
 //   - Streaming text generation via client.Models.GenerateContentStream
 //   - System prompt injection (opts.SystemPrompt or auto-loaded from
 //     {Cwd}/GEMINI.md written by execenv.InjectRuntimeConfig)
+//   - Multimodal input attachments (images, PDFs, audio, video) via
+//     ExecOptions.Attachments. Each file is read from disk, MIME-detected
+//     if not specified, and sent inline as a genai.Blob alongside the text
+//     prompt in a single user Content.
 //   - Token usage reporting from GenerateContentResponseUsageMetadata
 //   - Timeout, cancellation, and status mapping consistent with peer backends
 //
-// Not supported in v1 (planned for follow-up PRs):
+// Not supported in v2 (planned for follow-up PRs):
 //
 //   - Function calling / tool use (MessageToolUse, MessageToolResult)
 //     → logs warning if opts.MaxTurns > 0, executes as text-only.
 //   - ResumeSessionID — Gemini has no CLI-style session files.
 //     → logs warning, starts a new session.
-//   - Multimodal inputs (images, file attachments).
-//     → requires Backend interface extension; tracked separately.
+//   - Image / audio / video generation — v2 is input-only.
 //
 // Authentication: reads GEMINI_API_KEY first, then GOOGLE_API_KEY. At least
 // one must be set at Execute time or an error is returned immediately.
@@ -90,8 +94,15 @@ func (b *geminiBackend) Execute(ctx context.Context, prompt string, opts ExecOpt
 		return nil, fmt.Errorf("gemini: create client: %w", err)
 	}
 
-	// Build request contents (user prompt) and config (system instruction).
-	contents := genai.Text(prompt)
+	// Build request contents (user prompt + any multimodal attachments) and
+	// config (system instruction). buildGeminiContents fails fast on I/O
+	// errors so the caller gets a clear error back from Execute rather than
+	// an asynchronous failure on the result channel.
+	contents, err := buildGeminiContents(prompt, opts.Attachments)
+	if err != nil {
+		cancel()
+		return nil, fmt.Errorf("gemini: build contents: %w", err)
+	}
 
 	config := &genai.GenerateContentConfig{}
 	sysPrompt := resolveGeminiSystemPrompt(opts)
@@ -101,7 +112,7 @@ func (b *geminiBackend) Execute(ctx context.Context, prompt string, opts ExecOpt
 		}
 	}
 
-	b.cfg.Logger.Info("gemini started", "model", model, "cwd", opts.Cwd)
+	b.cfg.Logger.Info("gemini started", "model", model, "cwd", opts.Cwd, "attachments", len(opts.Attachments))
 
 	msgCh := make(chan Message, 256)
 	resCh := make(chan Result, 1)
@@ -184,6 +195,82 @@ func (b *geminiBackend) Execute(ctx context.Context, prompt string, opts ExecOpt
 	}()
 
 	return &Session{Messages: msgCh, Result: resCh}, nil
+}
+
+// buildGeminiContents assembles the []*genai.Content slice sent to
+// GenerateContentStream. A single user Content is produced, containing the
+// text prompt followed by one inline-data Part per attachment — this mirrors
+// the shape used in the genai example_test.go files.
+//
+// Attachment bytes are read eagerly (not streamed) because the genai SDK
+// takes *Blob values and the inline representation expects the full byte
+// slice up front. For very large files this could be expensive, but
+// multimodal inputs in practice are images (<10 MB) or short audio clips.
+// If the file doesn't exist we return an error from Execute immediately
+// rather than failing asynchronously on the result channel.
+//
+// When att.MIMEType is empty we sniff the first 512 bytes using
+// net/http.DetectContentType — the same algorithm used by the Go standard
+// library for Content-Type headers. If the sniff falls back to
+// "application/octet-stream" the call still succeeds; Gemini will reject
+// the request with a clear error which surfaces via the stream error path.
+func buildGeminiContents(prompt string, attachments []AttachmentRef) ([]*genai.Content, error) {
+	if len(attachments) == 0 {
+		return genai.Text(prompt), nil
+	}
+
+	parts := make([]*genai.Part, 0, len(attachments)+1)
+	if prompt != "" {
+		parts = append(parts, &genai.Part{Text: prompt})
+	}
+
+	for _, att := range attachments {
+		if att.Path == "" {
+			return nil, errors.New("attachment: Path is empty")
+		}
+		data, err := os.ReadFile(att.Path)
+		if err != nil {
+			return nil, fmt.Errorf("attachment %q: %w", att.Path, err)
+		}
+		mimeType := att.MIMEType
+		if mimeType == "" {
+			mimeType = detectAttachmentMIME(data, att.Path)
+		}
+		parts = append(parts, genai.NewPartFromBytes(data, mimeType))
+	}
+
+	// If the caller passed attachments but no prompt, we still need at least
+	// one text part so Gemini has something to respond to.
+	if prompt == "" {
+		parts = append([]*genai.Part{{Text: "Describe the attached files."}}, parts...)
+	}
+
+	return []*genai.Content{{
+		Role:  "user",
+		Parts: parts,
+	}}, nil
+}
+
+// detectAttachmentMIME picks a MIME type when the caller didn't specify one.
+// It prefers net/http.DetectContentType (which sniffs the first 512 bytes and
+// handles the common image/audio/video/pdf signatures) and only falls back to
+// the file extension when the sniff is inconclusive. We never return "" so
+// the genai SDK always has a content type to serialize.
+func detectAttachmentMIME(data []byte, path string) string {
+	if sniff := http.DetectContentType(data); sniff != "" && sniff != "application/octet-stream" {
+		return sniff
+	}
+	// Extension fallback for formats whose binary signature isn't recognized
+	// by net/http (rare for multimodal use, but keeps the behavior predictable).
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".md":
+		return "text/markdown"
+	case ".csv":
+		return "text/csv"
+	case ".json":
+		return "application/json"
+	}
+	return "application/octet-stream"
 }
 
 // resolveGeminiSystemPrompt returns the system prompt to inject into the

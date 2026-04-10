@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -256,6 +257,34 @@ func (h *Handler) ClaimTaskByRuntime(w http.ResponseWriter, r *http.Request) {
 				var repos []RepoData
 				if json.Unmarshal(ws.Repos, &repos) == nil && len(repos) > 0 {
 					resp.Repos = repos
+				}
+			}
+
+			// Load issue-level attachments so multimodal-capable backends
+			// (gemini) can receive them pre-downloaded. Failure is
+			// non-fatal: we log and continue with an empty list rather
+			// than blocking the task, matching how repos/prior-session
+			// lookups degrade gracefully above.
+			atts, err := h.Queries.ListAttachmentsByIssue(r.Context(), db.ListAttachmentsByIssueParams{
+				IssueID:     issue.ID,
+				WorkspaceID: issue.WorkspaceID,
+			})
+			if err != nil {
+				slog.Warn("claim: list attachments failed (non-fatal)", "task_id", uuidToString(task.ID), "error", err)
+			} else if len(atts) > 0 {
+				resp.Attachments = make([]TaskAttachmentData, 0, len(atts))
+				for _, a := range atts {
+					downloadURL := a.Url
+					if h.CFSigner != nil {
+						downloadURL = h.CFSigner.SignedURL(a.Url, time.Now().Add(30*time.Minute))
+					}
+					resp.Attachments = append(resp.Attachments, TaskAttachmentData{
+						ID:          uuidToString(a.ID),
+						Filename:    a.Filename,
+						DownloadURL: downloadURL,
+						ContentType: a.ContentType,
+						SizeBytes:   a.SizeBytes,
+					})
 				}
 			}
 		}

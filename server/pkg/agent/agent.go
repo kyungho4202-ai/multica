@@ -30,6 +30,29 @@ type ExecOptions struct {
 	MaxTurns        int
 	Timeout         time.Duration
 	ResumeSessionID string // if non-empty, resume a previous agent session
+
+	// Attachments carries multimodal input files for backends that support
+	// them. In v2 only the gemini backend consumes this field — the CLI
+	// backends (claude, codex, opencode, openclaw) log a warning and ignore
+	// it, because their native CLIs read attachments out of the working
+	// directory via `multica attachment download`.
+	//
+	// The daemon populates this field only when the task provider is
+	// "gemini"; other providers receive an empty slice.
+	Attachments []AttachmentRef
+}
+
+// AttachmentRef identifies a single file attachment to pass into Backend.Execute.
+//
+// The daemon downloads the attachment bytes to a local path before calling
+// Execute, so Path is always a readable local file (typically under the
+// task's isolated workdir). MIMEType and Filename are hints: backends may
+// auto-detect MIMEType from file contents if empty, and use Filename only
+// for logs or model context.
+type AttachmentRef struct {
+	Path     string // absolute or cwd-relative local filesystem path; must exist at Execute time
+	MIMEType string // optional, e.g. "image/png"; empty means detect from file
+	Filename string // optional display name; falls back to filepath.Base(Path)
 }
 
 // Session represents a running agent execution.

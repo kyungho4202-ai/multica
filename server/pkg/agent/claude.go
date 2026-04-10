@@ -20,6 +20,13 @@ type claudeBackend struct {
 }
 
 func (b *claudeBackend) Execute(ctx context.Context, prompt string, opts ExecOptions) (*Session, error) {
+	// The Claude CLI reads attachments from the working directory via
+	// `multica attachment download`; ExecOptions.Attachments is a gemini-
+	// specific channel and is ignored here. Warn so misuse is visible.
+	if len(opts.Attachments) > 0 {
+		b.cfg.Logger.Warn("claude backend ignores ExecOptions.Attachments (use `multica attachment download` inside the task)", "count", len(opts.Attachments))
+	}
+
 	execPath := b.cfg.ExecutablePath
 	if execPath == "" {
 		execPath = "claude"

@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"os"
 	"path/filepath"
@@ -90,6 +91,201 @@ func TestResolveGeminiSystemPromptNoSources(t *testing.T) {
 	dir := t.TempDir()
 	if got := resolveGeminiSystemPrompt(ExecOptions{Cwd: dir}); got != "" {
 		t.Errorf("expected empty string when GEMINI.md missing, got %q", got)
+	}
+}
+
+// ── Multimodal attachment tests ──
+
+// minimalPNG is a 1x1 transparent PNG — the smallest valid PNG byte sequence.
+// Used as test fixture data so tests don't depend on a real image file.
+var minimalPNG = []byte{
+	0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, // signature
+	0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52, // IHDR chunk
+	0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+	0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4,
+	0x89, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x44, 0x41, // IDAT chunk
+	0x54, 0x78, 0x9C, 0x62, 0x00, 0x01, 0x00, 0x00,
+	0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00,
+	0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, // IEND chunk
+	0x42, 0x60, 0x82,
+}
+
+// TestBuildGeminiContentsTextOnly verifies the fast path — no attachments —
+// delegates to genai.Text(prompt) and returns a single Content with one text
+// Part. Regression guard: ensures we don't regress into rebuilding text-only
+// requests via the attachment path (which would break resolveGeminiSystemPrompt
+// tests and add unnecessary allocations).
+func TestBuildGeminiContentsTextOnly(t *testing.T) {
+	t.Parallel()
+
+	contents, err := buildGeminiContents("hello world", nil)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(contents) != 1 {
+		t.Fatalf("expected 1 Content, got %d", len(contents))
+	}
+	if len(contents[0].Parts) != 1 {
+		t.Fatalf("expected 1 Part, got %d", len(contents[0].Parts))
+	}
+	if contents[0].Parts[0].Text != "hello world" {
+		t.Errorf("expected text 'hello world', got %q", contents[0].Parts[0].Text)
+	}
+}
+
+// TestBuildGeminiContentsWithAttachment verifies a PNG attachment is read
+// from disk, sniffed as image/png, and appended as an InlineData part after
+// the text prompt in a single user Content.
+func TestBuildGeminiContentsWithAttachment(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "pixel.png")
+	if err := os.WriteFile(path, minimalPNG, 0o644); err != nil {
+		t.Fatalf("write fixture: %v", err)
+	}
+
+	contents, err := buildGeminiContents("what is this?", []AttachmentRef{{Path: path}})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(contents) != 1 {
+		t.Fatalf("expected 1 Content, got %d", len(contents))
+	}
+	parts := contents[0].Parts
+	if len(parts) != 2 {
+		t.Fatalf("expected 2 Parts (text + inline), got %d", len(parts))
+	}
+	if parts[0].Text != "what is this?" {
+		t.Errorf("text part: got %q, want %q", parts[0].Text, "what is this?")
+	}
+	if parts[1].InlineData == nil {
+		t.Fatal("second part missing InlineData")
+	}
+	if parts[1].InlineData.MIMEType != "image/png" {
+		t.Errorf("MIME: got %q, want image/png", parts[1].InlineData.MIMEType)
+	}
+	if !bytes.Equal(parts[1].InlineData.Data, minimalPNG) {
+		t.Error("inline data does not match fixture bytes")
+	}
+	if contents[0].Role != "user" {
+		t.Errorf("Role: got %q, want user", contents[0].Role)
+	}
+}
+
+// TestBuildGeminiContentsExplicitMIME verifies that a caller-provided
+// MIMEType is preserved and bypasses sniffing. This matters for file types
+// net/http.DetectContentType can't identify (e.g. structured text formats).
+func TestBuildGeminiContentsExplicitMIME(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "data.bin")
+	if err := os.WriteFile(path, []byte("arbitrary bytes"), 0o644); err != nil {
+		t.Fatalf("write fixture: %v", err)
+	}
+
+	contents, err := buildGeminiContents("analyze", []AttachmentRef{
+		{Path: path, MIMEType: "application/x-custom"},
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	got := contents[0].Parts[1].InlineData.MIMEType
+	if got != "application/x-custom" {
+		t.Errorf("MIME: got %q, want application/x-custom", got)
+	}
+}
+
+// TestBuildGeminiContentsMissingFile verifies Execute fails fast (rather
+// than swallowing the error into an async stream failure) when an
+// attachment path points to a nonexistent file. This is the contract
+// callers rely on to distinguish "bad input" from "API failure".
+func TestBuildGeminiContentsMissingFile(t *testing.T) {
+	t.Parallel()
+
+	_, err := buildGeminiContents("hello", []AttachmentRef{
+		{Path: "/nonexistent/path/does/not/exist.png"},
+	})
+	if err == nil {
+		t.Fatal("expected error for missing file, got nil")
+	}
+	if !strings.Contains(err.Error(), "nonexistent") {
+		t.Errorf("error should mention the path, got: %v", err)
+	}
+}
+
+// TestBuildGeminiContentsEmptyPath verifies rejection of a zero-value
+// AttachmentRef — a common caller mistake (forgetting to set Path).
+func TestBuildGeminiContentsEmptyPath(t *testing.T) {
+	t.Parallel()
+
+	_, err := buildGeminiContents("hello", []AttachmentRef{{}})
+	if err == nil {
+		t.Fatal("expected error for empty Path, got nil")
+	}
+}
+
+// TestBuildGeminiContentsNoPromptWithAttachment verifies the fallback text
+// part ("Describe the attached files.") is injected when the caller
+// provides attachments but an empty prompt. Gemini requires at least one
+// text part in a multimodal request.
+func TestBuildGeminiContentsNoPromptWithAttachment(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "pixel.png")
+	if err := os.WriteFile(path, minimalPNG, 0o644); err != nil {
+		t.Fatalf("write fixture: %v", err)
+	}
+
+	contents, err := buildGeminiContents("", []AttachmentRef{{Path: path}})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	parts := contents[0].Parts
+	if len(parts) != 2 {
+		t.Fatalf("expected 2 Parts (fallback text + inline), got %d", len(parts))
+	}
+	if parts[0].Text == "" {
+		t.Error("fallback text part is empty")
+	}
+	if parts[1].InlineData == nil {
+		t.Error("inline data part missing")
+	}
+}
+
+// TestDetectAttachmentMIMEPNG verifies the sniffer recognizes PNG via
+// net/http.DetectContentType — the critical path for image input.
+func TestDetectAttachmentMIMEPNG(t *testing.T) {
+	t.Parallel()
+	got := detectAttachmentMIME(minimalPNG, "pixel.png")
+	if got != "image/png" {
+		t.Errorf("got %q, want image/png", got)
+	}
+}
+
+// TestDetectAttachmentMIMEExtensionFallback verifies the extension fallback
+// triggers when the sniffer returns application/octet-stream, covering the
+// structured-text formats Gemini commonly needs (md/csv/json).
+func TestDetectAttachmentMIMEExtensionFallback(t *testing.T) {
+	t.Parallel()
+
+	// Binary data with no recognizable signature that would still match a
+	// text extension. We use raw bytes that won't trigger text detection.
+	opaque := []byte{0x00, 0x01, 0x02, 0x03}
+
+	if got := detectAttachmentMIME(opaque, "notes.md"); got != "text/markdown" {
+		t.Errorf(".md fallback: got %q, want text/markdown", got)
+	}
+	if got := detectAttachmentMIME(opaque, "data.csv"); got != "text/csv" {
+		t.Errorf(".csv fallback: got %q, want text/csv", got)
+	}
+	if got := detectAttachmentMIME(opaque, "config.json"); got != "application/json" {
+		t.Errorf(".json fallback: got %q, want application/json", got)
+	}
+	if got := detectAttachmentMIME(opaque, "unknown.xyz"); got != "application/octet-stream" {
+		t.Errorf("unknown ext: got %q, want application/octet-stream", got)
 	}
 }
 
