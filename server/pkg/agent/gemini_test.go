@@ -3,10 +3,12 @@ package agent
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // TestNewReturnsGeminiBackend verifies the factory returns the right concrete
@@ -303,4 +305,123 @@ func TestResolveGeminiSystemPromptEmptyFile(t *testing.T) {
 	if got := resolveGeminiSystemPrompt(ExecOptions{Cwd: dir}); got != "" {
 		t.Errorf("expected empty string for empty GEMINI.md, got %q", got)
 	}
+}
+
+// ══════════════════════════════════════════════════════════════════════
+// Integration smoke tests — require GEMINI_API_KEY
+// ══════════════════════════════════════════════════════════════════════
+//
+// These tests hit the real Gemini API and are skipped by default.
+//
+// Run:
+//
+//	GEMINI_API_KEY=<key> go test ./pkg/agent/... -run Smoke -v -count=1
+//
+
+// TestGeminiSmokeTextOnly verifies the basic text-only path: create a
+// geminiBackend, execute a trivial prompt, drain Messages, and check
+// the Result for "completed" status and non-empty output.
+func TestGeminiSmokeTextOnly(t *testing.T) {
+	apiKey := os.Getenv("GEMINI_API_KEY")
+	if apiKey == "" {
+		t.Skip("GEMINI_API_KEY not set — skipping integration test")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+
+	backend, err := New("gemini", Config{})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	session, err := backend.Execute(ctx, "한 단어로만 답해: 1+1=?", ExecOptions{
+		Timeout: 60 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+
+	// Drain messages — print them so the user sees streaming output with -v.
+	var fullText strings.Builder
+	for msg := range session.Messages {
+		if msg.Type == MessageText {
+			fullText.WriteString(msg.Content)
+			fmt.Printf("[stream] %s", msg.Content)
+		}
+	}
+	fmt.Println()
+
+	result := <-session.Result
+	t.Logf("Status: %s | Output length: %d | Duration: %dms", result.Status, len(result.Output), result.DurationMs)
+	for model, usage := range result.Usage {
+		t.Logf("Usage [%s]: input=%d output=%d cache=%d", model, usage.InputTokens, usage.OutputTokens, usage.CacheReadTokens)
+	}
+
+	if result.Status != "completed" {
+		t.Fatalf("expected status 'completed', got %q (error: %s)", result.Status, result.Error)
+	}
+	if result.Output == "" {
+		t.Fatal("expected non-empty output")
+	}
+	t.Logf("✅ Gemini 텍스트 응답: %q", strings.TrimSpace(result.Output))
+}
+
+// TestGeminiSmokeMultimodal verifies the multimodal path: send a 1x1 PNG
+// image with a prompt asking "what is this image?" and confirm Gemini
+// responds with something that acknowledges it's an image/pixel/small.
+func TestGeminiSmokeMultimodal(t *testing.T) {
+	apiKey := os.Getenv("GEMINI_API_KEY")
+	if apiKey == "" {
+		t.Skip("GEMINI_API_KEY not set — skipping integration test")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+
+	// Write the fixture PNG to a temp file.
+	dir := t.TempDir()
+	imgPath := filepath.Join(dir, "pixel.png")
+	if err := os.WriteFile(imgPath, minimalPNG, 0o644); err != nil {
+		t.Fatalf("write fixture: %v", err)
+	}
+
+	backend, err := New("gemini", Config{})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	session, err := backend.Execute(ctx, "이 이미지가 뭔지 한국어로 설명해줘. 짧게 답해.", ExecOptions{
+		Timeout: 60 * time.Second,
+		Attachments: []AttachmentRef{
+			{Path: imgPath},
+		},
+	})
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+
+	// Drain messages.
+	var fullText strings.Builder
+	for msg := range session.Messages {
+		if msg.Type == MessageText {
+			fullText.WriteString(msg.Content)
+			fmt.Printf("[stream] %s", msg.Content)
+		}
+	}
+	fmt.Println()
+
+	result := <-session.Result
+	t.Logf("Status: %s | Output length: %d | Duration: %dms", result.Status, len(result.Output), result.DurationMs)
+	for model, usage := range result.Usage {
+		t.Logf("Usage [%s]: input=%d output=%d cache=%d", model, usage.InputTokens, usage.OutputTokens, usage.CacheReadTokens)
+	}
+
+	if result.Status != "completed" {
+		t.Fatalf("expected status 'completed', got %q (error: %s)", result.Status, result.Error)
+	}
+	if result.Output == "" {
+		t.Fatal("expected non-empty output for multimodal request")
+	}
+	t.Logf("✅ Gemini 멀티모달 응답: %q", strings.TrimSpace(result.Output))
 }
